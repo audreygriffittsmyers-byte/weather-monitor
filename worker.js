@@ -8,7 +8,7 @@ const CORS = {
 const GEOJSON = { ...CORS, 'Content-Type': 'application/json' };
 const TEXT    = { ...CORS, 'Content-Type': 'text/plain' };
 const UA = 'AtlanticAviation-WATCH/1.0 (ops@atlanticaviation.com)';
-const WORKER_BUILD = '88';
+const WORKER_BUILD = '89';
 
 // Relay an upstream response WITHOUT laundering failures into HTTP 200.
 // Before v46 every route returned 200 regardless of upstream status, and the app
@@ -190,7 +190,10 @@ const handler = {
       } catch(e) { return failed(GEOJSON, JSON.stringify({features:[]}), e); }
     }
 
-    // v79: MRMS radar-only QPE at a point (verified 31 Oct 2026). rft_24hr returns the 24 h total in inches in properties.Values[0];
+    // v79: MRMS radar-only QPE at a point. properties.Values[0] is the total for the rendered period.
+    // Build 89: the service says inches but the values are MILLIMETRES (service maxValues 118.7; 1 Dec 2026 LA storm
+    // read 36.1 / 46.1 / 50.7 at LAX / LGB / BUR against 1.60 / 2.07 / 1.93 in from an independent source). Convert, and
+    // treat negatives (MRMS missing flags) and anything above MRMS_MAX_IN as no data rather than show an impossible total.
     // catalogItems carries idp_validendtime (epoch ms). Coverage CONUS, Alaska, Hawaii, Puerto Rico.
     if (type === 'mrms') {
       const lat = parseFloat(url.searchParams.get('lat')), lon = parseFloat(url.searchParams.get('lon'));
@@ -206,7 +209,10 @@ const handler = {
         const j = await res.json();
         if (j && j.error) return new Response(JSON.stringify({ error: 'upstream error' }), { status: 502, headers: GEOJSON });
         const v = j && j.properties && j.properties.Values && j.properties.Values[0];
-        const num = (v === undefined || v === 'NoData' || v === '') ? NaN : parseFloat(v);
+        const mm = (v === undefined || v === 'NoData' || v === '') ? NaN : parseFloat(v);
+        const MRMS_MAX_IN = { 1: 8, 3: 12, 6: 15, 12: 20, 24: 25, 48: 35, 72: 45 }[Number(url.searchParams.get('hours') || 24)] || 25;
+        let num = isNaN(mm) || mm < 0 ? NaN : Math.round(mm / 25.4 * 100) / 100;
+        if (num > MRMS_MAX_IN) num = NaN;
         const f0 = j && j.catalogItems && j.catalogItems.features && j.catalogItems.features[0];
         const endMs = f0 && f0.attributes ? f0.attributes.idp_validendtime : null;
         return new Response(JSON.stringify({ inches: isNaN(num) ? null : num, validEnd: endMs, hours: Number(url.searchParams.get('hours') || 24), nodata: isNaN(num) }),
