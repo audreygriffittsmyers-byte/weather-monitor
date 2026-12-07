@@ -265,8 +265,9 @@ function pickMap(kind, p){
 }
 function alertTxt(code, sp){
   var it = null; haz(code, sp.p).forEach(function(h){ if (h.k === sp.kind && h.t === sp.tier && !it) it = h; });
-  return it && it.x ? it.x : siteName(code);
+  return it && it.x ? compactUntil(it.x) : siteName(code);
 }
+function compactUntil(s){ var wd = String((typeof DATA !== 'undefined' && DATA && DATA.issuedLabel) || '').slice(0, 3); return String(s).replace(/until (Mon|Tue|Wed|Thu|Fri|Sat|Sun), [A-Z][a-z]{2} \d+, /g, function(m, d){ return d === wd ? 'until ' : 'until ' + d + ' '; }); }   // v110: the day is dropped when it is the card's own day, so 'until 5:00 PM AKST' fits where the date made it cut off
 function areaOf(code){ return (DATA.sites[code] && DATA.sites[code].area) || 'Corporate'; }
 
 /* ---------- card: hazard (posted at affected sites) ---------- */
