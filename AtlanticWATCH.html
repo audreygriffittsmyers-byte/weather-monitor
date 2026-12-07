@@ -2835,7 +2835,7 @@ function buildExtOutlook(code, opt){
     var key = _extDateKey(_bLeadDate(lead));
     if (lead < _minLead || lead > _maxLead) return;   // day-of is covered elsewhere unless the caller asks for it (v97)
     if (!byDay[key]) byDay[key] = {dateKey:key, lead:lead, label:'', sus:0, gust:0, pop:0,
-                                   hi:-999, lo:999, txt:'', names:{}, snowTxt:0, iceTxt:0, snowVcx:0, hiIdx:-999, coldIdx:999,
+                                   hi:-999, lo:999, txt:'', names:{}, snowTxt:0, iceTxt:0, snowVcx:0, hiIdx:-999, coldIdx:999, tpopH:null, tlkH:false, tpopH:null, tlkH:false,
                                    pt:{tstm:{d:0,n:0}, wind:{d:0,n:0}, rain:{d:0,n:0}, winter:{d:0,n:0}}};
     var b = byDay[key];
     if (!b.label) b.label = (p.isDaytime !== false && p.name)
@@ -2865,6 +2865,24 @@ function buildExtOutlook(code, opt){
     if (nm) b.names[nm] = 1;
   });
 
+  // v109: hourly records feed the same cold and thunderstorm values the Briefing uses (current hour onward), so the newsletter and Briefing agree on tier
+  try { (hourlyData[code] || []).forEach(function(p){
+    if (!p || !p.startTime || p.temperature == null && !p.shortForecast) return;
+    var d = new Date(p.startTime); if (isNaN(d)) return;
+    var end = p.endTime ? new Date(p.endTime) : new Date(d.getTime() + 3600000);
+    if (end < new Date()) return;
+    var lead = _siteDayLead(d, code); if (lead < _minLead || lead > _maxLead) return;
+    var b = byDay[_extDateKey(_bLeadDate(lead))]; if (!b) return;
+    if (p.temperature != null) {
+      var _ff = _pFeels(p), _cv = _ff.wc != null && _ff.wc < p.temperature ? _ff.wc : p.temperature;
+      if (_cv < b.coldIdx) { b.coldAir = p.temperature; b.coldWc = _ff.wc != null && _ff.wc < p.temperature; b.coldPart = (_extHourPart(d, code) === 'n') ? 'overnight' : 'daytime'; b.coldIdx = _cv; }
+    }
+    if (/thunder|tstm/i.test(p.shortForecast || '')) {
+      var _pv = p.probabilityOfPrecipitation && p.probabilityOfPrecipitation.value;
+      b.tpopH = Math.max(b.tpopH || 0, Number(_pv) || 0);
+      if (/likely|numerous|definite/i.test(p.shortForecast || '')) b.tlkH = true;
+    }
+  }); } catch (e) {}
   try { (hourlyData[code] || []).forEach(function(p){ if (p && p.startTime) _tbMark(_tbM, code, p, true); }); } catch (e) {}   // v99: hourly records refine the blocks
   var _gSnow = _extGridDayAccum(code, 'snow'), _gIce = _extGridDayAccum(code, 'ice');
   var out = [];
@@ -2901,7 +2919,8 @@ function buildExtOutlook(code, opt){
       hz.push({kind:'RAIN', sev:'MONITOR', detail:'Heavy rain in forecast'+(b.pop?', '+b.pop+'% chance':'')});   // v106: rain chance alone is Monitor; the WPC excessive rainfall risk (and NWS flood products) set Advisory and Warning
 
     if (/thunder/i.test(txt))
-      hz.push({kind:'TSTM', sev: b.pop>=BRIEF_TS_ADV_POP?'ADVISORY':'MONITOR', detail:'Thunderstorms in forecast'+(b.pop?', '+b.pop+'% chance':'')});
+      { var _tp = b.tpopH != null ? b.tpopH : b.pop;   // v109: same rule as the Briefing (chance in the thunderstorm hours, or "likely")
+        hz.push({kind:'TSTM', sev: (_tp>=BRIEF_TS_ADV_POP || b.tlkH)?'ADVISORY':'MONITOR', detail:'Thunderstorms in forecast'+(_tp?', '+_tp+'% chance':''), _tp:_tp}); }
 
     // v81: heat index and wind chill / air temperature against company tiers (GUIDE), not dry-bulb numbers
     var _hv = b.hiIdx > -999 ? b.hiIdx : b.hi, _ht = heatTierOf(_hv);
@@ -2922,7 +2941,7 @@ function buildExtOutlook(code, opt){
       if (h.kind === 'WIND') { h.m = {sus:b.sus, gust:b.gust}; h.part = _extPartOf(b.pt.wind); }
       else if (h.kind === 'WINTER') { h.m = {snow:snow, ice:ice, pop:b.pop}; h.part = _extPartOf(b.pt.winter); }
       else if (h.kind === 'RAIN') { h.m = {pop:b.pop}; h.part = _extPartOf(b.pt.rain); }
-      else if (h.kind === 'TSTM') { h.m = {pop:b.pop}; h.part = _extPartOf(b.pt.tstm); }
+      else if (h.kind === 'TSTM') { h.m = {pop:(h._tp != null ? h._tp : b.pop)}; h.part = _extPartOf(b.pt.tstm); }
       else if (h.kind === 'HEAT') h.m = {v:Math.round(_hv)};
       else if (h.kind === 'COLD') h.m = {v:Math.round(_cv)};
       var _tk = {WIND:'wind', WINTER:'winter', RAIN:'rain', TSTM:'tstm', HEAT:'heat', COLD:'cold'}[h.kind];
@@ -3459,7 +3478,7 @@ function _fcstShort(now){
 }
 Object.defineProperty(BRIEF_DAY_LABEL, 'fc', { enumerable:true, get:function(){ return 'Forecast ' + _fcstShort(); } });
 
-var WATCH_BUILD = 'v108';
+var WATCH_BUILD = 'v109';
 function _briefIssuedLine(){
   // v48: wording restored per owner. Briefings go out once per period, so the
   // text says so and tells bases to monitor conditions themselves.
