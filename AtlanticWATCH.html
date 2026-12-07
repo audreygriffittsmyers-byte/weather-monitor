@@ -2621,7 +2621,7 @@ function _extTextSnow(t){
   return 0;
 }
 function _extTextIce(t){
-  var m = String(t || '').match(/[^.]*\bice accumulations?\b[^.]*\.?/i);
+  var m = String(t || '').match(/(?:[^.]|\.(?=\d))*\bice accumulations?\b(?:[^.]|\.(?=\d))*\.?/i);   // v110: a decimal point (0.3 inch) no longer ends the sentence
   if (!m) return 0;
   var s = m[0], W = { a:1, an:1, one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9 };
   var r = s.match(/(\w+)\s*(?:to|-)\s*(\w+)\s*tenths?/i);
@@ -2835,7 +2835,7 @@ function buildExtOutlook(code, opt){
     var key = _extDateKey(_bLeadDate(lead));
     if (lead < _minLead || lead > _maxLead) return;   // day-of is covered elsewhere unless the caller asks for it (v97)
     if (!byDay[key]) byDay[key] = {dateKey:key, lead:lead, label:'', sus:0, gust:0, pop:0,
-                                   hi:-999, lo:999, txt:'', names:{}, snowTxt:0, iceTxt:0, snowVcx:0, hiIdx:-999, coldIdx:999, tpopH:null, tlkH:false, tpopH:null, tlkH:false,
+                                   hi:-999, lo:999, txt:'', names:{}, snowTxt:0, iceTxt:0, snowVcx:0, hiIdx:-999, coldIdx:999, tpopH:null, tlkH:false,
                                    pt:{tstm:{d:0,n:0}, wind:{d:0,n:0}, rain:{d:0,n:0}, winter:{d:0,n:0}}};
     var b = byDay[key];
     if (!b.label) b.label = (p.isDaytime !== false && p.name)
@@ -2883,6 +2883,36 @@ function buildExtOutlook(code, opt){
       if (/likely|numerous|definite/i.test(p.shortForecast || '')) b.tlkH = true;
     }
   }); } catch (e) {}
+  // v110: heat and cold come from the hourly records, the same ones the Briefing reads, not from the 12-hour periods.
+  // A 12-hour period carries one temperature and the top of its wind range, so it read colder than the hours inside it.
+  // Today is the next 24 hours (like the Briefing and the 24-hour cards); later days run 6 AM to 6 AM, as the forecast's own day and night periods do.
+  try {
+    var _hAll = (hourlyData[code] && hourlyData[code].length) ? hourlyData[code] : ((vcxData[code] && vcxData[code].hours) || []);
+    var _nowMs = Date.now(), _agg = {};
+    _hAll.forEach(function(p){
+      if (!p || !p.startTime || p.temperature == null) return;
+      var d = new Date(p.startTime); if (isNaN(d)) return;
+      var endMs = p.endTime ? new Date(p.endTime).getTime() : d.getTime() + 3600000;
+      if (endMs <= _nowMs) return;
+      var t = p.temperature, ff = _pFeels(p);
+      var hv = Math.max(t, ff.hi != null ? ff.hi : t), cv = Math.min(t, ff.wc != null ? ff.wc : t);
+      var leads = [];
+      if (d.getTime() < _nowMs + 24 * 3600000) leads.push(0);
+      var wl = _siteDayLead(new Date(d.getTime() - 6 * 3600000), code);
+      if (wl >= 0 && leads.indexOf(wl) < 0) leads.push(wl);
+      leads.forEach(function(L){
+        if (L < _minLead || L > _maxLead) return;
+        var a = _agg[L] || (_agg[L] = {n:0, hi:-999, cold:999, air:null, wc:false, part:''});
+        a.n++; if (hv > a.hi) a.hi = hv;
+        if (cv < a.cold) { a.cold = cv; a.air = t; a.wc = (ff.wc != null && ff.wc < t); a.part = (_extHourPart(d, code) === 'n') ? 'overnight' : 'daytime'; }
+      });
+    });
+    Object.keys(_agg).forEach(function(L){
+      var a = _agg[L], b = byDay[_extDateKey(_bLeadDate(+L))];
+      if (!b || a.n < 6) return;   // too few hours to stand in for the day: keep the period values
+      b.hiIdx = a.hi; b.coldIdx = a.cold; b.coldAir = a.air; b.coldWc = a.wc; b.coldPart = a.part;
+    });
+  } catch (e) {}
   try { (hourlyData[code] || []).forEach(function(p){ if (p && p.startTime) _tbMark(_tbM, code, p, true); }); } catch (e) {}   // v99: hourly records refine the blocks
   var _gSnow = _extGridDayAccum(code, 'snow'), _gIce = _extGridDayAccum(code, 'ice');
   var out = [];
@@ -2898,9 +2928,9 @@ function buildExtOutlook(code, opt){
     // v72: winter weather with accumulation. Tiers use the higher of the NWS gridpoint total and the forecast text.
     var snow = Math.max(b.snowTxt, _gSnow[key] || 0, b.snowVcx || 0), ice = Math.max(b.iceTxt, _gIce[key] || 0);
     var wsev = null, wmain = '';
-    if (/blizzard|ice storm|freezing rain/i.test(txt) || ice >= EXT_ICE_WARN || snow >= EXT_SNOW_WARN) { wsev = 'WARNING'; wmain = 'Snow, ice or freezing rain in forecast'; }
+    if (/blizzard|ice storm/i.test(txt) || ice >= EXT_ICE_WARN || snow >= EXT_SNOW_WARN)   /* v110: the words 'freezing rain' alone no longer force Warning; the amount decides, as it does for Advisory */ { wsev = 'WARNING'; wmain = 'Snow, ice or freezing rain in forecast'; }
     else if (ice >= EXT_ICE_ADV || snow >= EXT_SNOW_ADV) { /* v106: Advisory needs a forecast amount at the advisory line; wording and chance alone are Monitor */ wsev = 'ADVISORY'; wmain = 'Winter storm potential' + (b.pop ? ', ' + b.pop + '% chance' : ''); }
-    else if (/snow|sleet|wintry|freezing drizzle/i.test(txt) && (b.pop >= 30 || snow >= 0.5 || ice > 0)) { wsev = 'MONITOR'; wmain = 'Winter weather in forecast' + (b.pop ? ', ' + b.pop + '% chance' : ''); }
+    else if (/snow|sleet|wintry|freezing drizzle|freezing rain/i.test(txt) && (b.pop >= 30 || snow >= 0.5 || ice > 0)) { wsev = 'MONITOR'; wmain = 'Winter weather in forecast' + (b.pop ? ', ' + b.pop + '% chance' : ''); }
     if (wsev) {
       var wbits = [];
       var _gs = _gSnow[key] || 0, _vs = b.snowVcx || 0;
@@ -2941,7 +2971,7 @@ function buildExtOutlook(code, opt){
       if (h.kind === 'WIND') { h.m = {sus:b.sus, gust:b.gust}; h.part = _extPartOf(b.pt.wind); }
       else if (h.kind === 'WINTER') { h.m = {snow:snow, ice:ice, pop:b.pop}; h.part = _extPartOf(b.pt.winter); }
       else if (h.kind === 'RAIN') { h.m = {pop:b.pop}; h.part = _extPartOf(b.pt.rain); }
-      else if (h.kind === 'TSTM') { h.m = {pop:(h._tp != null ? h._tp : b.pop)}; h.part = _extPartOf(b.pt.tstm); }
+      else if (h.kind === 'TSTM') { h.m = {pop:(h._tp != null ? h._tp : b.pop), hrly:(b.lead === 0 && b.tpopH != null)}; h.part = _extPartOf(b.pt.tstm); }
       else if (h.kind === 'HEAT') h.m = {v:Math.round(_hv)};
       else if (h.kind === 'COLD') h.m = {v:Math.round(_cv)};
       var _tk = {WIND:'wind', WINTER:'winter', RAIN:'rain', TSTM:'tstm', HEAT:'heat', COLD:'cold'}[h.kind];
@@ -3478,7 +3508,7 @@ function _fcstShort(now){
 }
 Object.defineProperty(BRIEF_DAY_LABEL, 'fc', { enumerable:true, get:function(){ return 'Forecast ' + _fcstShort(); } });
 
-var WATCH_BUILD = 'v109';
+var WATCH_BUILD = 'v110';
 function _briefIssuedLine(){
   // v48: wording restored per owner. Briefings go out once per period, so the
   // text says so and tells bases to monitor conditions themselves.
@@ -4361,7 +4391,7 @@ function _bFeelsTier(d1, d2){
   return Math.max(1, coldTierOf(cv));
 }
 function _bRowTier(id, g, r){
-  var d1 = r.detail || '', d2 = r.detail2 || '', both = d1 + ' ' + d2, t;
+  var d1 = String(r.detail || '').split('\nAlso: ')[0], d2 = r.detail2 || '', both = d1 + ' ' + d2, t;   // v110: text merged in from surf and beach statements must not set this row's tier
   switch (id) {
     case 'spc': case 'ero': return g.tier || 1;
     case 'lightning': return /^LIGHTNING PROTOCOL/i.test(d1) ? 3 : 2;
@@ -5156,7 +5186,7 @@ function _bPrepEntries(secs){
           case 'windfcstsus': case 'windfcstgust': ph = 2; txt = 'Wind forecast ' + d1 + (d2 ? ', ' + d2.replace(/^Peak at\s*/i, 'peak ') : ''); break;
           case 'feelfcst': ph = 2; txt = 'Forecast ' + d1 + (d2 ? ', ' + d2 : ''); break;
           case 'snowice': ph = 2; txt = d1 + (d2 ? ' (' + d2 + ')' : ''); break;
-          default: ph = 1; txt = d1.split('; ').slice(0, 2).join('; ');
+          default: ph = 1; txt = d1.split('; ').map(function(s, i){ return [s, i]; }).sort(function(a, b){ return _bTextTier(b[0]) - _bTextTier(a[0]) || a[1] - b[1]; }).slice(0, 2).map(function(x){ return x[0]; }).join('; ');   // v110
         }
         add(r.code, kind, tier, ph, txt, id === 'spc' && _bTorSig(g.probs));
       });
@@ -13008,7 +13038,7 @@ function _nlTbUnion(c, tb){ if (!tb) return; c.tb = c.tb || [0,0,0,0]; for (var 
 function _nlAddHaz(day, h){
   var t = EXT_RANK[h.sev] || 1, m = h.m || {}, c;
   if (h.kind === 'SEVERE') { c = _nlCell(day, 'STORMS'); c.sev = m.txt || ''; c.t = Math.max(c.t, t); }
-  else if (h.kind === 'TSTM') { if (!(m.pop >= NL_TSTM_MIN_POP)) return; c = _nlCell(day, 'STORMS'); c.pop = m.pop; c.part = h.part || ''; _nlTbUnion(c, h.tb); c.t = Math.max(c.t, t); }
+  else if (h.kind === 'TSTM') { if (!(m.pop >= NL_TSTM_MIN_POP) && !m.hrly) return;   /* v110: today, any hour the hourly forecast calls for thunder is listed, as in the Briefing */ c = _nlCell(day, 'STORMS'); c.pop = m.pop; c.part = h.part || ''; _nlTbUnion(c, h.tb); c.t = Math.max(c.t, t); }
   else if (h.kind === 'WIND') { c = _nlCell(day, 'WIND'); c.sus = m.sus; c.gust = m.gust; c.part = h.part || ''; _nlTbUnion(c, h.tb); c.t = Math.max(c.t, t); }
   else if (h.kind === 'RAIN') { c = _nlCell(day, 'RAIN'); c.pop = m.pop; c.part = h.part || ''; _nlTbUnion(c, h.tb); c.t = Math.max(c.t, t); }
   else if (h.kind === 'WINTER') { c = _nlCell(day, 'WINTER'); c.snow = m.snow; c.ice = m.ice; c.pop = m.pop; c.part = h.part || ''; _nlTbUnion(c, h.tb); c.t = Math.max(c.t, t); }
@@ -13427,7 +13457,8 @@ function _nlHeadlines(m){
       });
     });
   });
-  var list = Object.keys(map).map(function(k){ return map[k]; }).sort(function(a, b){ return b.t - a.t || a.i - b.i || b.codes.length - a.codes.length; }).slice(0, 10);
+  var list = Object.keys(map).map(function(k){ return map[k]; }).sort(function(a, b){ return b.t - a.t || a.i - b.i || b.codes.length - a.codes.length; });
+  var _hlMore = Math.max(0, list.length - 14); list = list.slice(0, 14);   // v110: 14 lines, and a note when lines are left out
   var trop = [];
   m.regions.forEach(function(reg){ reg.areas.forEach(function(a){ a.codes.forEach(function(code){ var t = a.sites[code].trop; if (t && t.t >= 2) trop.push({ code:code, t:t }); }); }); });
   var lab = {}; NL_HAZ.forEach(function(h){ lab[h.k] = h.short; });
@@ -13437,6 +13468,7 @@ function _nlHeadlines(m){
     h += '<li><b class="nl-chip" style="background:' + NL_TIER_CLR[e.t] + '">' + NL_TIER_NAME[e.t] + '</b> <b>' + _esc(_nlDay(e.i).wd + (e.i ? ' ' + _nlDay(e.i).dm : '')) + '</b> ' + _esc(lab[e.k] || e.k) + ', ' + _esc(e.reg) + ': '
       + e.codes.slice(0, 6).map(_esc).join(', ') + (e.codes.length > 6 ? ' +' + (e.codes.length - 6) : '') + '</li>';
   });
+  if (h && _hlMore) h += '<li><i>+' + _hlMore + ' more Advisory and Warning lines for later days are in the regions below.</i></li>';
   return h ? '<ul class="nl-hl">' + h + '</ul>'
     : '<div class="nl-none">No Advisory or Warning level forecast hazards found' + (m.notes.length ? ' in the data that loaded (see the data notes below)' : ' at any site') + ' through ' + _esc(_nlDay(NL_DAYS - 1).long) + '.</div>';
 }
