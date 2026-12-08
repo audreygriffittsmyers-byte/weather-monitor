@@ -126,15 +126,15 @@ var TIER = {
 };
 var KIND_ORDER = ['thunder','wind','tropical','flood','winter','coastal','heat','cold','fire','aqi','dust','fog','surf','other'];
 var KIND = {
-  thunder:{label:'Thunderstorms and lightning', short:'Thunderstorms', map:/^spc$/},
+  thunder:{label:'Thunderstorms and lightning', short:'Thunderstorms', map:/^spc(_|$)/},
   wind:   {label:'High winds',                  short:'High wind',     map:/^wind/},
   tropical:{label:'Tropical weather',           short:'Tropical',      map:/^(tropical|nhc)/},
-  flood:  {label:'Heavy rain and flooding',     short:'Flooding',      map:/^ero$/},
-  winter: {label:'Winter weather',              short:'Winter weather',map:/^winter$/},
+  flood:  {label:'Heavy rain and flooding',     short:'Flooding',      map:/^ero(_|$)/},
+  winter: {label:'Winter weather',              short:'Winter weather',map:/^winter(_|$)/},
   coastal:{label:'Coastal flooding',            short:'Coastal flood', map:null},
   heat:   {label:'Heat stress',                short:'Heat',          map:/^heat/},
   cold:   {label:'Cold stress',                short:'Cold',          map:/^cold/},
-  fire:   {label:'Fire weather',                short:'Fire weather',  map:/^fire$/},
+  fire:   {label:'Fire weather',                short:'Fire weather',  map:/^fire(_|$)/},
   aqi:    {label:'Poor air quality',            short:'Air quality',   map:/^aqi/},
   dust:   {label:'Blowing dust',                short:'Dust',          map:null},
   fog:    {label:'Dense fog',                   short:'Fog',           map:null},
@@ -257,11 +257,19 @@ function shortAct(t, long){
   var m = t.match(/^(.{40,150}?[.!?])(\s|$)/);
   return m ? m[1] : (t.length > 150 ? t.slice(0, 147).replace(/[ ,;:]+$/, '') + '…' : t);
 }
-function pickMap(kind, p){
+function regionOfSite(code){ var s = DATA.sites[code] || {}, st = String(s.state || '').toUpperCase(); return st === 'AK' ? 'alaska' : st === 'HI' ? 'hawaii' : (st.length === 2 || !st) ? 'conus' : 'offshore'; }
+function pickMap(kind, p, codes){
   if (p !== 0 || !DATA.maps || !KIND[kind].map) return null;
-  var re = KIND[kind].map, best = null;
-  DATA.maps.forEach(function(m){ if (re.test(m.key) && (!best || (best.regional && !m.regional))) best = m; });
-  return best;
+  var re = KIND[kind].map, cands = DATA.maps.filter(function(m){ return re.test(m.key); });
+  if (!cands.length) return null;
+  // v111: the map must show the sites on the card. Count affected sites by region and use the frame that holds the most (a CONUS frame wins a tie).
+  var cnt = {}; (codes || []).forEach(function(c){ var r = regionOfSite(c); cnt[r] = (cnt[r] || 0) + 1; });
+  var best = null, bestN = -1;
+  cands.forEach(function(m){
+    var mr = (String(m.key).match(/_(conus|alaska|hawaii|offshore)$/) || [])[1] || 'conus', n = cnt[mr] || 0;
+    if (n > bestN || (n === bestN && mr === 'conus')) { best = m; bestN = n; }
+  });
+  return bestN > 0 || !codes || !codes.length ? best : null;   // a frame with none of the card's sites would mislead
 }
 function alertTxt(code, sp){
   var it = null; haz(code, sp.p).forEach(function(h){ if (h.k === sp.kind && h.t === sp.tier && !it) it = h; });
@@ -273,7 +281,7 @@ function areaOf(code){ return (DATA.sites[code] && DATA.sites[code].area) || 'Co
 /* ---------- card: hazard (posted at affected sites) ---------- */
 function cardHazard(sp){
   var t = TIER[sp.tier], k = KIND[sp.kind], p = sp.p, s = '';
-  var map = pickMap(sp.kind, p);
+  var map = pickMap(sp.kind, p, sp.codes);
   // headline
   s += T(40, 152, k.label, {fam:HEAD, size:46, fill:C.twilight});
   var pw = Math.max(170, Math.ceil(mw(t.Word, 28, 700, BODY)) + 44);
@@ -295,36 +303,67 @@ function cardHazard(sp){
   // sites grouped by area
   s += T(cols.sx, 262, 'Affected sites (' + sp.codes.length + ')', {fam:HEAD, size:24, fill:C.twilight});
   var byArea = {}; sp.codes.forEach(function(c){ var a = areaOf(c); (byArea[a] = byArea[a] || []).push(c); });
-  var areas = Object.keys(byArea).sort(); var y = 290, maxY = 520, shown = 0, total = sp.codes.length, ai;
+  var areas = Object.keys(byArea).sort(), total = sp.codes.length, Y0 = 290, MAXY = 552;
+  areas.forEach(function(a){ byArea[a].sort(); });
   var perLine = total <= 9, otherTxt = sp.kind === 'other' && total <= 9;   // few sites: one per line with the city, easier to read from a distance
-  for (ai = 0; ai < areas.length; ai++) {
-    var a = areas[ai], codes = byArea[a].sort();
-    var lines = perLine ? codes : wrap(codes.join('  '), 17, 700, BODY, cols.sw, 6);
-    var lh2 = perLine ? 24 : 21, need = 18 + lines.length * lh2 + 8;
-    if (y + need > maxY) break;
-    s += T(cols.sx, y, a === 'Corporate' ? 'Corporate' : a + ' area', {size:14, weight:600, fill:C.jade});
-    lines.forEach(function(l, i){
-      if (perLine) s += T(cols.sx, y + 22 + i * lh2, l, {size:18, weight:700, fill:C.twilight}) + T(cols.sx + 56, y + 22 + i * lh2, clip1(otherTxt ? alertTxt(l, sp) : siteName(l), 16, 400, BODY, cols.sw - 60), {size:16, fill:C.tarmac});
-      else s += T(cols.sx, y + 20 + i * 21, l, {size:17, weight:700, fill:C.twilight});
+  // v111: try the largest layout first and step down until every area and every site fits. Nothing is dropped into an unlabelled "Also" line.
+  var LEVELS = [
+    perLine ? {m:'per', cs:18, lh:24, hs:14, hg:18, pad:8} : null,
+    perLine ? {m:'per', cs:15, lh:19, hs:12, hg:15, pad:5} : null,
+    perLine ? {m:'per', cs:13, lh:16, hs:11, hg:13, pad:4} : null,
+    {m:'stack', cs:17, lh:21, hs:14, hg:18, pad:8},
+    {m:'stack', cs:15, lh:18, hs:13, hg:16, pad:6},
+    {m:'stack', cs:13, lh:16, hs:12, hg:14, pad:5},
+    {m:'inline', cs:13, lh:16, hs:12, pad:4},
+    {m:'inline', cs:12, lh:14, hs:11, pad:3},
+    {m:'inline', cs:11, lh:13, hs:10, pad:2}
+  ].filter(Boolean);
+  function areaLabel(a){ return a === 'Corporate' ? 'Corporate' : a + ' area'; }
+  function buildSites(L){
+    var out = '', y = Y0, ok = true, labW = 0;
+    if (L.m === 'inline') areas.forEach(function(a){ labW = Math.max(labW, mw(a === 'Corporate' ? 'Corporate' : a, L.hs, 600, BODY)); }), labW += 12;
+    areas.forEach(function(a){
+      var codes = byArea[a], lines, need;
+      if (L.m === 'per') { lines = codes; need = L.hg + lines.length * L.lh + L.pad; }
+      else if (L.m === 'stack') { lines = wrap(codes.join('  '), L.cs, 700, BODY, cols.sw, 12); need = L.hg + lines.length * L.lh + L.pad; }
+      else { lines = wrap(codes.join('  '), L.cs, 700, BODY, cols.sw - labW, 12); need = lines.length * L.lh + L.pad; }
+      if (y + need > MAXY) { ok = false; return; }
+      if (L.m === 'inline') {
+        out += T(cols.sx, y + L.cs, a === 'Corporate' ? 'Corporate' : a, {size:L.hs, weight:600, fill:C.jade});
+        lines.forEach(function(l, i){ out += T(cols.sx + labW, y + L.cs + i * L.lh, l, {size:L.cs, weight:700, fill:C.twilight}); });
+      } else {
+        out += T(cols.sx, y, areaLabel(a), {size:L.hs, weight:600, fill:C.jade});
+        lines.forEach(function(l, i){
+          if (L.m === 'per') { var cx2 = Math.round(L.cs * 3.1), cz = Math.max(11, L.cs - 2); out += T(cols.sx, y + L.hg + 4 + i * L.lh, l, {size:L.cs, weight:700, fill:C.twilight}) + T(cols.sx + cx2, y + L.hg + 4 + i * L.lh, clip1(otherTxt ? alertTxt(l, sp) : siteName(l), cz, 400, BODY, cols.sw - cx2 - 4), {size:cz, fill:C.tarmac}); }
+          else out += T(cols.sx, y + L.hg + 2 + i * L.lh, l, {size:L.cs, weight:700, fill:C.twilight});
+        });
+      }
+      y += need;
     });
-    y += need; shown += codes.length;
+    return {svg:out, ok:ok};
   }
-  if (shown < total) {
-    var restCodes = []; areas.forEach(function(a2, i2){ if (i2 >= ai) byArea[a2].sort().forEach(function(c3){ restCodes.push(c3); }); });
-    var rl = wrap('Also: ' + restCodes.join('  '), 13, 600, BODY, cols.sw, Math.max(1, Math.floor((556 - y) / 16)));
-    rl.forEach(function(l, i3){ s += T(cols.sx, y + 4 + i3 * 16, l, {size:13, weight:600, fill:C.tarmac}); });
-  }
+  var built = null, li;
+  for (li = 0; li < LEVELS.length; li++) { built = buildSites(LEVELS[li]); if (built.ok) break; }
+  s += built.svg;
+  if (!built.ok) s += T(cols.sx, 548, 'Some sites are not shown. Use the area sheets for the full list.', {size:11, fill:C.tarmac});
   // divider and actions
   s += R(cols.ax - 16, 240, 1, 300, {fill:C.slate});
   s += T(cols.ax, 262, 'What to do', {fam:HEAD, size:24, fill:C.twilight});
   var acts = actionsFor(sp.kind, sp.tier).slice(0, 4), ay = 290;
-  var aSize = map ? 16 : 18, lh = map ? 20 : 23;
+  // v111: start at the normal size and step down, wrapping onto more lines, until every step fits above the footer
+  var aSize = map ? 16 : 18, aw2 = cols.aw - 36, wrapped;
+  for (;;) {
+    var lh = Math.round(aSize * 1.28), gap = Math.max(6, Math.round(aSize * 0.65)), tot = 0;
+    wrapped = acts.map(function(t){ var l = wrap(t, aSize, 400, BODY, aw2, 8); tot += l.length * lh + gap; return l; });
+    if (ay + tot - gap <= 556 || aSize <= 11) break;
+    aSize -= 1;
+  }
   for (var i = 0; i < acts.length; i++) {
-    var ls = wrap(acts[i], aSize, 400, BODY, cols.aw - 36, map ? 3 : 3);
-    if (ay + ls.length * lh > 556) break;
+    var ls = wrapped[i];
+    if (ay + ls.length * lh > 560) break;
     s += '<circle cx="' + (cols.ax + 11) + '" cy="' + (ay - 5) + '" r="11" fill="' + C.blue + '"/>' + T(cols.ax + 11, ay, String(i + 1), {size:14, weight:700, fill:'#fff', anchor:'middle'});
     ls.forEach(function(l, j){ s += T(cols.ax + 32, ay + j * lh, l, {size:aSize, fill:C.twilight}); });
-    ay += ls.length * lh + 12;
+    ay += ls.length * lh + gap;
   }
   return {svg:frame(s, ''), name:'WATCH_' + sp.kind + '_' + t.word + '_' + ['24h','48h','72h'][p], title:k.label + ': ' + t.word + ' (' + periodName(p).toLowerCase() + ')'};
 }
