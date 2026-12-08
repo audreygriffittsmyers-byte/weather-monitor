@@ -73,6 +73,7 @@ select,input[type=text]{width:100%;padding:10px;border:1px solid var(--warm);bor
       <button class="tab" role="tab" data-tab="hazard" aria-selected="true">Hazard cards</button>
       <button class="tab" role="tab" data-tab="area" aria-selected="false">Area sheets</button>
       <button class="tab" role="tab" data-tab="loc" aria-selected="false">Location sheets</button>
+      <button class="tab" role="tab" data-tab="summary" aria-selected="false">One-post summary</button>
     </div>
 
     <div class="ctl" id="ctl-hazard">
@@ -196,22 +197,23 @@ function chip(x, y, text, tier, o){
 function dateLabel(d){ return d; }
 
 /* ---------- brand frame ---------- */
-function frame(inner, sub){
-  var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '">';
-  s += R(0, 0, W, H, {fill:C.white});
-  s += R(0, 0, W, 92, {fill:C.twilight}) + R(0, 92, W, 5, {fill:C.green});
+function frame(inner, sub, FW, FH){
+  FW = FW || W; FH = FH || H;   // v112: the one-post summary is portrait
+  var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + FW + ' ' + FH + '" width="' + FW + '" height="' + FH + '">';
+  s += R(0, 0, FW, FH, {fill:C.white});
+  s += R(0, 0, FW, 92, {fill:C.twilight}) + R(0, 92, FW, 5, {fill:C.green});
   if (LOGO) {
     var lh = 46, lw = Math.round(lh * LOGO.w / LOGO.h);
     if (lw > 260) { lw = 260; lh = Math.round(lw * LOGO.h / LOGO.w); }
     s += '<image x="40" y="' + (46 - lh / 2) + '" width="' + lw + '" height="' + lh + '" href="' + LOGO.url + '" preserveAspectRatio="xMidYMid meet"/>';
   } else s += T(40, 58, 'Atlantic Aviation', {fam:HEAD, size:32, fill:'#fff'});
-  s += T(1160, 42, 'Weather alert', {fam:HEAD, size:24, fill:'#fff', anchor:'end'});
-  s += T(1160, 68, (DATA && DATA.issuedLabel ? 'Issued ' + DATA.issuedLabel : '') + (sub ? '  ·  ' + sub : ''), {size:15, fill:'#fff', anchor:'end', op:.85});
+  s += T(FW - 40, 42, 'Weather alert', {fam:HEAD, size:24, fill:'#fff', anchor:'end'});
+  s += T(FW - 40, 68, (DATA && DATA.issuedLabel ? 'Issued ' + DATA.issuedLabel : '') + (sub ? '  ·  ' + sub : ''), {size:15, fill:'#fff', anchor:'end', op:.85});
   s += inner;
-  s += R(0, 560, W, 70, {fill:C.wash}) + R(0, 560, W, 2, {fill:C.slate});
-  s += T(40, 584, 'Safety is paramount. Employee safety comes before operations, and anyone can stop work if something feels unsafe.', {size:14, weight:600, fill:C.twilight});
-  var disc = wrap('For internal awareness only. Based on information available at the time of issue. Does not replace official NWS watches, warnings and advisories. Check weather.gov for the latest. Source: NOAA/NWS data through WATCH.', 11, 400, BODY, 1120, 2);
-  disc.forEach(function(l, i){ s += T(40, 604 + i * 14, l, {size:11, fill:C.tarmac}); });
+  s += R(0, FH - 70, FW, 70, {fill:C.wash}) + R(0, FH - 70, FW, 2, {fill:C.slate});
+  s += T(40, FH - 46, 'Safety is paramount. Employee safety comes before operations, and anyone can stop work if something feels unsafe.', {size:14, weight:600, fill:C.twilight});
+  var disc = wrap('For internal awareness only. Based on information available at the time of issue. Does not replace official NWS watches, warnings and advisories. Check weather.gov for the latest. Source: NOAA/NWS data through WATCH.', 11, 400, BODY, FW - 80, 2);
+  disc.forEach(function(l, i){ s += T(40, FH - 26 + i * 14, l, {size:11, fill:C.tarmac}); });
   return s + '</svg>';
 }
 
@@ -611,13 +613,161 @@ function hazardSpecs(p){
   list.sort(function(a, b){ return b.tier - a.tier || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind); });
   return list;
 }
+/* ---------- one-post summary (v112): next 24 hours, every area, every hazard, portrait ---------- */
+function pill(x, y, text, fill, ink, stroke, size, h){
+  var w = Math.ceil(mw(text, size, 700, BODY)) + 22;
+  return {w:w, svg:'<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + (h / 2) + '" fill="' + fill + '"' + (stroke ? ' stroke="' + stroke + '" stroke-width="1"' : '') + '/>' + T(x + 11, y + h / 2 + size * .36, text, {size:size, weight:700, fill:ink})};
+}
+function summaryData(){
+  var p = 0, codes = Object.keys(DATA.sites).sort(), kindsSeen = {}, cells = {}, areasWith = {}, cnt = {3:0, 2:0, 1:0, clear:0, gap:0}, worst = 0, gaps = [];
+  codes.forEach(function(c){
+    var m = 0, a = areaOf(c);
+    haz(c, p).forEach(function(h){
+      if (h.t > m) m = h.t; if (h.t > worst) worst = h.t;
+      kindsSeen[h.k] = Math.max(kindsSeen[h.k] || 0, h.t);
+      cells[a] = cells[a] || {}; cells[a][h.k] = cells[a][h.k] || {3:[], 2:[], 1:[]};
+      var cl0 = cells[a][h.k], hi = false; [3, 2, 1].forEach(function(t2){ if (t2 > h.t && cl0[t2].indexOf(c) >= 0) hi = true; });
+      if (!hi) { [1, 2, 3].forEach(function(t2){ if (t2 < h.t) { var ix = cl0[t2].indexOf(c); if (ix >= 0) cl0[t2].splice(ix, 1); } }); if (cl0[h.t].indexOf(c) < 0) cl0[h.t].push(c); }
+      areasWith[a] = 1;
+    });
+    if (m) cnt[m]++; else if (gapOf(c, p)) { cnt.gap++; gaps.push(c); } else cnt.clear++;
+  });
+  var kinds = Object.keys(kindsSeen).sort(function(a, b){ return kindsSeen[b] - kindsSeen[a] || KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b); });
+  var allAreas = Object.keys(DATA.areas).filter(function(a){ return DATA.areas[a].length; }).sort();
+  return {codes:codes, kinds:kinds, kindsSeen:kindsSeen, cells:cells, cnt:cnt, worst:worst, gaps:gaps,
+    rows:allAreas.filter(function(a){ return areasWith[a]; }), clear:allAreas.filter(function(a){ return !areasWith[a]; })};
+}
+function summaryText(D){
+  var out = ['WEATHER ALERT: ' + periodName(0) + ', ' + periodDate(0) + (DATA.issuedLabel ? ' (issued ' + DATA.issuedLabel + ')' : '')];
+  [3, 2, 1].forEach(function(t){
+    var lines = [];
+    D.kinds.forEach(function(k){
+      var parts = [];
+      D.rows.forEach(function(a){ var cl = D.cells[a] && D.cells[a][k]; if (cl && cl[t].length) parts.push(a + ' ' + cl[t].join(' ')); });
+      if (parts.length) lines.push(KIND[k].label + ': ' + parts.join('; '));
+    });
+    if (lines.length) out.push('', TIER[t].Word.toUpperCase() + ' (' + (t === 3 ? 'act now' : t === 2 ? 'get ready' : 'stay aware') + ')', lines.join('\n'));
+  });
+  if (D.clear.length) out.push('', 'No hazards in the next 24 hours: ' + D.clear.join(', ') + ' areas');
+  if (D.gaps.length) out.push('', 'Data unavailable (not shown as clear): ' + D.gaps.join(' '));
+  out.push('', D.codes.length + ' locations checked. Internal awareness only. Does not replace official NWS products.');
+  return out.join('\n');
+}
+function cardSummary(){
+  var FW = 1080, FH = 1350, p = 0, D = summaryData(), s = '', x0 = 40;
+  var worstT = D.worst ? TIER[D.worst] : null;
+  s += T(x0, 152, 'Weather summary', {fam:HEAD, size:46, fill:C.twilight});
+  // v112: the Highest pill and the key share one line under the title
+  var kx = x0;
+  if (worstT) { var wp = pill(kx, 168, 'Highest: ' + worstT.Word, worstT.fill, worstT.ink, D.worst === 2 ? C.tarmac : '', 17, 32); s += wp.svg; kx += wp.w + 18; }
+  s += legend(kx, 172);
+  s += T(FW - 40, 150, 'When: ' + periodName(p) + '  ·  ' + periodDate(p), {size:19, weight:600, fill:C.blue, anchor:'end'});
+  s += R(x0, 214, FW - 80, 1, {fill:C.slate});
+  // coverage line: proves nothing was left out
+  var cx = x0, cy = 226, c = D.cnt;
+  s += T(cx, cy + 20, D.codes.length + ' locations checked', {size:20, weight:700, fill:C.twilight}); cx += Math.ceil(mw(D.codes.length + ' locations checked', 20, 700, BODY)) + 16;
+  [[c[3], 'Warning', TIER[3].fill, TIER[3].ink, ''], [c[2], 'Advisory', TIER[2].fill, TIER[2].ink, C.tarmac], [c[1], 'Monitor only', TIER[1].fill, TIER[1].ink, ''], [c.clear, 'clear', C.wash, C.twilight, C.slate]].forEach(function(it){
+    var pl = pill(cx, cy, it[0] + ' ' + it[1], it[2], it[3], it[4], 15, 28); s += pl.svg; cx += pl.w + 8;
+  });
+  if (c.gap) { var pg = pill(cx, cy, c.gap + ' data unavailable', '#fff', C.merlot, C.merlot, 15, 28); s += pg.svg; }
+  // what to do now: one step per Warning hazard
+  var y = 280, warnKinds = D.kinds.filter(function(k){ return D.kindsSeen[k] === 3; });
+  s += T(x0, y + 4, warnKinds.length ? 'Warnings: what to do now' : 'No Warnings', {fam:HEAD, size:21, fill:C.twilight}); y += 22;
+  if (!warnKinds.length) { s += T(x0, y + 12, TIER[2].means, {size:17, fill:C.tarmac}); y += 24; }
+  warnKinds.slice(0, 5).forEach(function(k){
+    var sites = []; D.rows.forEach(function(a){ var cl = D.cells[a] && D.cells[a][k]; if (cl) sites = sites.concat(cl[3]); });
+    var pre = KIND[k].label + ': ' + sites.join(' ') + '.  ', act = actionsFor(k, 3)[0] || '', W1 = FW - 80, fz = 16, done = false;
+    for (; fz >= 12 && !done; fz--) { if (mw(pre, fz, 700, BODY) + mw(act, fz, 400, BODY) <= W1) { done = true; fz++; } }
+    if (!done) fz = 12;
+    var pw = mw(pre, fz, 700, BODY);
+    s += T(x0, y + 15, pre, {size:fz, weight:700, fill:C.merlot}) + T(x0 + pw, y + 15, clip1(act, fz, 400, BODY, W1 - pw), {size:fz, fill:C.twilight});
+    y += 23;
+  });
+  if (warnKinds.length > 5) { s += T(x0, y + 14, '+' + (warnKinds.length - 5) + ' more Warning hazards in the grid below.', {size:14, weight:600, fill:C.tarmac}); y += 20; }
+  // grid
+  var n = D.kinds.length, areaW = 116, bottomLimit = FH - 70 - 12;
+  var clearTxt = D.clear.length ? 'No hazards in the next 24 hours: ' + D.clear.join(', ') + (D.clear.length === 1 ? ' area' : ' areas') : '';
+  var clearLines = clearTxt ? wrap(clearTxt, 15, 600, BODY, FW - 80, 3) : [];
+  var gridTop = y + 4, gridBottom = bottomLimit - (clearLines.length ? clearLines.length * 19 + 12 : 0);
+  if (!n) { s += T(x0, gridTop + 30, D.cnt.gap ? 'No hazards expected where data is available.' : 'No hazards expected in the next 24 hours at any of the ' + D.codes.length + ' locations.', {size:20, weight:600, fill:C.jade});
+    if (D.cnt.gap) s += T(x0, gridTop + 60, 'Data unavailable (not shown as clear): ' + D.gaps.join(' '), {size:17, weight:600, fill:C.merlot}); return {svg:frame(s, '', FW, FH), name:'WATCH_summary_24h', title:'One-post summary (next 24 hours)', text:summaryText(D)}; }
+  // v112: column widths follow how many tags the busiest area has in that hazard, so a wide hazard like wind gets room and a quiet one stays narrow
+  var need = D.kinds.map(function(k){ var m = 1; D.rows.forEach(function(a){ var cl = D.cells[a] && D.cells[a][k]; if (cl) m = Math.max(m, cl[3].length + cl[2].length + (cl[1].length > 2 ? 1 : cl[1].length)); }); return Math.max(2, Math.min(9, m)); });
+  var MINW = 108, totW = FW - 80 - areaW, sumNeed = need.reduce(function(a, b){ return a + b; }, 0), colW = need.map(function(v){ return Math.max(MINW, totW * v / sumNeed); });
+  var over = colW.reduce(function(a, b){ return a + b; }, 0) - totW; if (over > 0) { var flex = colW.filter(function(w){ return w > MINW + 1; }).reduce(function(a, w){ return a + (w - MINW); }, 0); colW = colW.map(function(w){ return w > MINW + 1 ? w - over * (w - MINW) / flex : w; }); }
+  var colX = []; colW.reduce(function(acc, w, i){ colX[i] = acc; return acc + w; }, x0 + areaW);
+  var LV = [14, 13, 12, 11], laid = null, li;
+  // v112: every site code is its own small tag in its tier colour, flowing inside the cell, so a busy area stays short
+  function tagsFor(cl, fs, cwid){
+    var tags = [];
+    [3, 2, 1].forEach(function(t){
+      var list = cl[t]; if (!list.length) return;
+      if (t === 1 && list.length > 2) tags.push({t:t, text:list.length + ' sites'}); else list.forEach(function(code){ tags.push({t:t, text:code}); });
+    });
+    var th = fs + 8, gap = 4, maxW = cwid - 10, lines = [[]], x = 0;
+    tags.forEach(function(tg){
+      tg.w = Math.ceil(mw(tg.text, fs, 700, BODY)) + 12;
+      if (x > 0 && x + tg.w > maxW) { lines.push([]); x = 0; }
+      tg.x = x; lines[lines.length - 1].push(tg); x += tg.w + gap;
+    });
+    return {lines:lines, th:th, gap:gap, h:lines.length * (th + gap) - gap};
+  }
+  function layout(fs){
+    var rows = [], total = 44;
+    D.rows.forEach(function(a){
+      var blocks = [], h = 0;
+      D.kinds.forEach(function(k, ki){
+        var cl = D.cells[a] && D.cells[a][k], tf = cl ? tagsFor(cl, fs, colW[ki]) : null;
+        blocks.push(tf && tf.lines[0].length ? tf : null); if (tf && tf.lines[0].length) h = Math.max(h, tf.h);
+      });
+      var rh = Math.max(fs + 18, h + 12); rows.push({a:a, blocks:blocks, h:rh}); total += rh;
+    });
+    return {rows:rows, total:total};
+  }
+  for (li = 0; li < LV.length; li++) { laid = layout(LV[li]); if (gridTop + laid.total <= gridBottom) break; }
+  var fs2 = LV[Math.min(li, LV.length - 1)];
+  s += R(x0, gridTop, FW - 80, 44, {fill:C.twilight, rx:6});
+  s += T(x0 + 10, gridTop + 27, 'Area', {size:15, weight:700, fill:'#fff'});
+  D.kinds.forEach(function(k, i){
+    var lines = wrap(KIND[k].short, 13, 700, BODY, colW[i] - 8, 2), base = gridTop + 27 - (lines.length > 1 ? 7 : 0);
+    lines.forEach(function(l, j){ s += T(colX[i] + 8, base + j * 15, l, {size:13, weight:700, fill:'#fff'}); });
+    if (i > 0) s += R(colX[i], gridTop + 8, 1, 28, {fill:'#5A87A3'});
+  });
+  var ry = gridTop + 44, drawn = 0;
+  laid.rows.forEach(function(r, ri){
+    if (ry + r.h > gridBottom + 2) return;
+    s += R(x0, ry, FW - 80, r.h, {fill: ri % 2 ? C.wash : '#fff'});
+    s += T(x0 + 10, ry + Math.min(r.h / 2 + 6, 24), r.a, {size:17, weight:700, fill:C.twilight});
+    r.blocks.forEach(function(tf, i){
+      if (!tf) return;
+      var bx = colX[i] + 5, by = ry + 6;
+      tf.lines.forEach(function(ln, li2){
+        ln.forEach(function(tg){
+          var t = TIER[tg.t];
+          s += '<rect x="' + (bx + tg.x) + '" y="' + (by + li2 * (tf.th + tf.gap)) + '" width="' + tg.w + '" height="' + tf.th + '" rx="' + Math.round(tf.th / 2.4) + '" fill="' + t.fill + '"' + (tg.t === 2 ? ' stroke="' + C.tarmac + '" stroke-width="1"' : '') + '/>';
+          s += T(bx + tg.x + tg.w / 2, by + li2 * (tf.th + tf.gap) + tf.th / 2 + fs2 * .36, tg.text, {size:fs2, weight:700, fill:t.ink, anchor:'middle'});
+        });
+      });
+    });
+    ry += r.h; drawn++;
+  });
+  s += R(x0, gridTop + 44, FW - 80, ry - gridTop - 44, {stroke:C.slate, sw:1, rx:0});
+  colX.forEach(function(cx3){ s += R(cx3, gridTop + 44, 1, ry - gridTop - 44, {fill:'#C3C8C8'}); });   // v112: a line between hazards keeps each tag in its own column
+  var cy2 = ry + 24;
+  if (drawn < laid.rows.length) { s += T(x0, cy2, (laid.rows.length - drawn) + ' more areas not shown. Use the post text for the full list.', {size:14, weight:700, fill:C.merlot}); cy2 += 22; }
+  clearLines.forEach(function(l, i){ s += T(x0, cy2 + i * 19, l, {size:15, weight:600, fill:C.jade}); });
+  return {svg:frame(s, '', FW, FH), name:'WATCH_summary_24h', title:'One-post summary (next 24 hours)', text:summaryText(D)};
+}
+
 function parseCodes(str){
   return String(str || '').toUpperCase().split(/[\s,;]+/).filter(Boolean).filter(function(c, i, a){ return a.indexOf(c) === i; });
 }
 function build(){
   CUR = [];
   if (!DATA) return;
-  if (S.tab === 'hazard') {
+  if (S.tab === 'summary') {
+    CUR.push(cardSummary());
+  } else if (S.tab === 'hazard') {
     hazardSpecs(S.p).forEach(function(sp){ CUR.push(cardHazard(sp)); });
   } else if (S.tab === 'area') {
     var areas = S.area === '__all' ? Object.keys(DATA.areas).filter(function(a){ return DATA.areas[a].length; }) : [S.area];
@@ -641,7 +791,7 @@ function render(){
     g.innerHTML = '<div class="empty">' + esc(msg) + '</div>';
   } else {
     g.innerHTML = CUR.map(function(c, i){
-      return '<figure class="card"><div class="svgwrap">' + c.svg + '</div><figcaption><span>' + esc(c.title) + '</span><button data-i="' + i + '">Download PNG</button></figcaption></figure>';
+      return '<figure class="card"><div class="svgwrap">' + c.svg + '</div><figcaption><span>' + esc(c.title) + '</span>' + (c.text ? '<button data-copy="' + i + '">Copy post text</button>' : '') + '<button data-i="' + i + '">Download PNG</button></figcaption></figure>';
     }).join('');
   }
   document.getElementById('btnPrint').disabled = !CUR.length;
@@ -655,7 +805,8 @@ function svgToPng(svg){
     var img = new Image();
     var url = URL.createObjectURL(new Blob([svg], {type:'image/svg+xml;charset=utf-8'}));
     img.onload = function(){
-      var cv = document.createElement('canvas'); cv.width = W * 2; cv.height = H * 2;
+      var vb = svg.match(/viewBox="0 0 (\d+) (\d+)"/), sw = vb ? +vb[1] : W, sh = vb ? +vb[2] : H;
+      var cv = document.createElement('canvas'); cv.width = sw * 2; cv.height = sh * 2;
       var cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(img, 0, 0, cv.width, cv.height);
       URL.revokeObjectURL(url); cv.toBlob(function(b){ b ? res(b) : rej(new Error('png')); }, 'image/png');
     };
@@ -766,6 +917,14 @@ function init(){
   document.getElementById('btnPrint').addEventListener('click', function(){ window.print(); });
   document.getElementById('btnZip').addEventListener('click', function(e){ downloadAll(e.currentTarget); });
   document.getElementById('gallery').addEventListener('click', async function(e){
+    var cb = e.target.closest('button[data-copy]');
+    if (cb) {
+      var cc = CUR[Number(cb.dataset.copy)]; if (!cc || !cc.text) return;
+      var done = function(){ var t0 = cb.textContent; cb.textContent = 'Copied'; setTimeout(function(){ cb.textContent = t0; }, 1500); };
+      var fb = function(){ var ta = document.createElement('textarea'); ta.value = cc.text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (x) { alert('Could not copy. Select and copy the text manually.'); } ta.remove(); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(cc.text).then(done, fb); else fb();
+      return;
+    }
     var b = e.target.closest('button[data-i]'); if (!b) return; var c = CUR[Number(b.dataset.i)]; if (!c) return;
     b.disabled = true; try { saveBlob(await svgToPng(c.svg), c.name + '.png'); } catch (x) { alert('Could not render this card.'); } b.disabled = false;
   });
