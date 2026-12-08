@@ -429,7 +429,15 @@ function cardAreaOverview(area, codes, page, pages, clearCodes){
 }
 
 /* ---------- card: area, one period in detail ---------- */
-function cardAreaDetail(area, codes, p, page, pages, clearCodes){
+// v113: row density for area sheets. The roomiest level that keeps an area on one page is used.
+var DENS = [
+  {min:52, step:29, ch:24, cf:13, code:24, city:13, tf:14, inl:false},
+  {min:44, step:26, ch:22, cf:13, code:22, city:12, tf:14, inl:false},
+  {min:38, step:23, ch:20, cf:12, code:20, city:11, tf:13, inl:true},
+  {min:32, step:20, ch:18, cf:11, code:18, city:10, tf:12, inl:true}
+];
+function cardAreaDetail(area, codes, p, page, pages, clearCodes, dn){
+  dn = dn || DENS[0];
   var s = '', title = area === 'Corporate' ? 'Corporate' : area + ' area';
   s += T(40, 142, title, {fam:HEAD, size:38, fill:C.twilight});
   s += T(40, 168, periodName(p) + '  ·  ' + periodDate(p) + '  ·  ' + codes.length + ' location' + (codes.length === 1 ? '' : 's') + (pages > 1 ? '  ·  Page ' + page + ' of ' + pages : ''), {size:17, fill:C.tarmac});
@@ -439,16 +447,23 @@ function cardAreaDetail(area, codes, p, page, pages, clearCodes){
   y += 38;
   codes.forEach(function(code, i){
     var list = hazFold(code, p), extra = 0;
-    var rows = Math.max(1, list.length), rh = Math.max(52, rows * 29 + 10);
+    var rows = Math.max(1, list.length), rh = Math.max(dn.min, rows * dn.step + 10);
     s += R(40, y, 1120, rh - 2, {fill:i % 2 ? C.wash : '#fff'});
-    s += T(52, y + 27, code, {size:24, weight:700, fill:C.twilight});
-    s += T(52, y + 45, clip1(siteName(code), 13, 400, BODY, sw - 20), {size:13, fill:C.tarmac});
+    if (dn.inl) {
+      var cb = y + Math.round(rh / 2) + Math.round(dn.code * .32), cwid = Math.ceil(mw(code, dn.code, 700, BODY));
+      s += T(52, cb, code, {size:dn.code, weight:700, fill:C.twilight});
+      s += T(52 + cwid + 8, cb, clip1(siteName(code), dn.city, 400, BODY, sw - 20 - cwid - 8), {size:dn.city, fill:C.tarmac});
+    } else {
+      var cy0 = y + dn.code + 3;
+      s += T(52, cy0, code, {size:dn.code, weight:700, fill:C.twilight});
+      s += T(52, cy0 + dn.city + 5, clip1(siteName(code), dn.city, 400, BODY, sw - 20), {size:dn.city, fill:C.tarmac});
+    }
     var tx = 40 + sw + 10;
-    if (!list.length) s += T(tx, y + 29, gapOf(code, p) ? 'Data unavailable. Check this site directly.' : 'No hazards expected', {size:15, weight:gapOf(code, p) ? 600 : 400, fill:gapOf(code, p) ? C.merlot : C.warm, italic:gapOf(code, p)});
+    if (!list.length) s += T(tx, y + Math.round(rh / 2) + 5, gapOf(code, p) ? 'Data unavailable. Check this site directly.' : 'No hazards expected', {size:15, weight:gapOf(code, p) ? 600 : 400, fill:gapOf(code, p) ? C.merlot : C.warm, italic:gapOf(code, p)});
     list.forEach(function(h, j){
-      var c = chip(tx, y + 5 + j * 29, chipText(h, false), h.t, {size:13, h:24, maxW:230});
+      var c = chip(tx, y + 5 + j * dn.step, chipText(h, false), h.t, {size:dn.cf, h:dn.ch, maxW:230});
       s += c.svg;
-      s += T(tx + c.w + 10, y + 22 + j * 29, clip1(h.x || '', 14, 400, BODY, 1160 - (tx + c.w + 10) - 10), {size:14, fill:C.twilight});
+      s += T(tx + c.w + 10, y + 5 + j * dn.step + Math.round(dn.ch / 2) + Math.round(dn.tf * .36), clip1(h.x || '', dn.tf, 400, BODY, 1160 - (tx + c.w + 10) - 10), {size:dn.tf, fill:C.twilight});
     });
     y += rh;
   });
@@ -462,9 +477,10 @@ function cardAreaDetail(area, codes, p, page, pages, clearCodes){
   }
   return {svg:frame(s, ''), name:'WATCH_area_' + area.replace(/\W+/g, '') + '_' + ['24h','48h','72h'][p] + (pages > 1 ? '_p' + page : ''), title:title + ': ' + periodName(p).toLowerCase() + (pages > 1 ? ' (page ' + page + ' of ' + pages + ')' : '')};
 }
-function areaRowHeight(code, p){
+function areaRowHeight(code, p, dn){
+  dn = dn || DENS[0];
   var n = hazFold(code, p).length;
-  return Math.max(52, Math.max(1, n) * 29 + 10);
+  return Math.max(dn.min, Math.max(1, n) * dn.step + 10);
 }
 
 /* ---------- card: one location, 3-day overview ---------- */
@@ -590,8 +606,13 @@ function areaCards(area, view){
     var hz = codes.filter(function(c){ return haz(c, p).length || gapOf(c, p); });
     var clr = codes.filter(function(c){ return hz.indexOf(c) < 0; });
     if (!hz.length) return out;   // v107: a fully clear day gets no card
-    var pgs = paginate(hz, function(c){ return areaRowHeight(c, p); }, 296);
-    pgs.forEach(function(pg, i, all){ out.push(cardAreaDetail(area, pg, p, i + 1, all.length, i === all.length - 1 ? clr : null)); });
+    // v113: use the roomiest row density that gives the fewest pages (one page whenever the tightest level can manage it)
+    var dn = DENS[0], pgs = paginate(hz, function(c){ return areaRowHeight(c, p, dn); }, 296);
+    for (var di = 1; di < DENS.length && pgs.length > 1; di++) {
+      var tryPg = paginate(hz, function(c){ return areaRowHeight(c, p, DENS[di]); }, 296);
+      if (tryPg.length < pgs.length) { pgs = tryPg; dn = DENS[di]; }
+    }
+    pgs.forEach(function(pg, i, all){ out.push(cardAreaDetail(area, pg, p, i + 1, all.length, i === all.length - 1 ? clr : null, dn)); });
   }
   return out;
 }
